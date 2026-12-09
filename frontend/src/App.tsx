@@ -47,7 +47,15 @@ interface AuditEntry {
   timestamp: string;
 }
 
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE =
+  typeof window !== "undefined" && window.location.port === "8000"
+    ? ""
+    : "http://127.0.0.1:8000";
+
+const WS_URL =
+  typeof window !== "undefined" && window.location.port === "8000"
+    ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/events`
+    : "ws://127.0.0.1:8000/ws/events";
 
 type TabKey = "overview" | "software" | "focus" | "ai";
 
@@ -136,7 +144,7 @@ export default function App() {
 
   useEffect(() => {
     refreshAll();
-    const ws = new WebSocket("ws://127.0.0.1:8000/ws/events");
+    const ws = new WebSocket(WS_URL);
     ws.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);

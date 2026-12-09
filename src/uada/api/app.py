@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from uada import __version__
@@ -111,6 +114,7 @@ def create_app(db_url: str | None = None) -> FastAPI:
             "http://127.0.0.1:5174",
             "http://localhost:4173",
             "http://127.0.0.1:4173",
+            "http://100.122.197.85:8000",
         ],
         allow_methods=["*"],
         allow_headers=["*"],
@@ -338,6 +342,17 @@ def create_app(db_url: str | None = None) -> FastAPI:
             dev.status = DeviceStatus.ONLINE
             await repo.upsert(dev)
         return {"acknowledged": True, "device_id": dev.id, "status": dev.status.value}
+
+    dist_dir = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    if (dist_dir / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=str(dist_dir / "assets")), name="assets")
+
+    @app.get("/")
+    async def serve_dashboard():
+        index = dist_dir / "index.html"
+        if index.is_file():
+            return FileResponse(str(index))
+        return {"message": "UADA API running. Build frontend/ to serve dashboard."}
 
     return app
 

@@ -33,8 +33,10 @@ import java.nio.charset.StandardCharsets;
 public class MainActivity extends Activity {
     private static final String TAG = "UadaCompanion";
     private EditText serverUrlInput;
+    private EditText remotePromptInput;
     private TextView telemetryText;
     private TextView syncStatusText;
+    private TextView remoteOutputText;
     private TextView focusStatusText;
 
     @Override
@@ -104,6 +106,50 @@ public class MainActivity extends Activity {
         });
         syncCard.addView(syncBtn);
         root.addView(syncCard);
+
+        // Card 2B: Remote Control (Phone -> Laptop / All Devices)
+        LinearLayout remoteCard = makeCard("Remote Device & AI Control");
+        remotePromptInput = new EditText(this);
+        remotePromptInput.setHint("e.g. Diagnose disk on win_local");
+        remotePromptInput.setText("Diagnose disk on win_local");
+        remotePromptInput.setTextColor(Color.rgb(29, 29, 31));
+        remotePromptInput.setTextSize(13.5f);
+        remoteCard.addView(remotePromptInput);
+
+        Button runAiBtn = makeButton("Run AI Command on Control Plane", true);
+        runAiBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runRemoteAsk(remotePromptInput.getText().toString().trim());
+            }
+        });
+        remoteCard.addView(runAiBtn);
+
+        Button listDevsBtn = makeButton("List All Enrolled Devices", false);
+        listDevsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchRemoteGet("/api/devices");
+            }
+        });
+        remoteCard.addView(listDevsBtn);
+
+        Button diagWinBtn = makeButton("Diagnose Windows Laptop (win_local)", false);
+        diagWinBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchRemoteGet("/api/devices/win_local/diagnostics");
+            }
+        });
+        remoteCard.addView(diagWinBtn);
+
+        remoteOutputText = new TextView(this);
+        remoteOutputText.setText("Run any command above to control your laptop or other devices over Tailscale.");
+        remoteOutputText.setTextColor(Color.rgb(71, 85, 105));
+        remoteOutputText.setTextSize(12f);
+        remoteOutputText.setPadding(0, 16, 0, 0);
+        remoteCard.addView(remoteOutputText);
+        root.addView(remoteCard);
 
         // Card 3: Screen-Time Guard
         LinearLayout focusCard = makeCard("Screen-Time Guard");
@@ -263,6 +309,87 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             syncStatusText.setText("Sync failed: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void fetchRemoteGet(final String path) {
+        final String base = serverUrlInput.getText().toString().trim().replaceAll("/+$", "");
+        remoteOutputText.setText("Requesting " + path + "...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    HttpURLConnection conn = (HttpURLConnection) new URL(base + path).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(15000);
+                    int code = conn.getResponseCode();
+                    BufferedReader br = new BufferedReader(new InputStreamReader(
+                            code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
+                            StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line).append("\n");
+                    final String out = sb.toString();
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            remoteOutputText.setText("HTTP " + code + ":\n" + out.substring(0, Math.min(out.length(), 1400)));
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            remoteOutputText.setText("Failed: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void runRemoteAsk(final String prompt) {
+        final String base = serverUrlInput.getText().toString().trim().replaceAll("/+$", "");
+        remoteOutputText.setText("Running AI command...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    HttpURLConnection conn = (HttpURLConnection) new URL(base + "/api/ask").openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(20000);
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    String escaped = prompt.replace("\\", "\\\\").replace("\"", "\\\"");
+                    String body = "{\"request\":\"" + escaped + "\",\"approved\":true}";
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(body.getBytes(StandardCharsets.UTF_8));
+                    }
+                    int code = conn.getResponseCode();
+                    BufferedReader br = new BufferedReader(new InputStreamReader(
+                            code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
+                            StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line).append("\n");
+                    final String out = sb.toString();
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            remoteOutputText.setText("HTTP " + code + ":\n" + out.substring(0, Math.min(out.length(), 1400)));
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            remoteOutputText.setText("Failed: " + e.getMessage());
                         }
                     });
                 }
