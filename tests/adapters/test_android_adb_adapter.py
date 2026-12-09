@@ -101,3 +101,32 @@ async def test_android_adb_unauthorized_raises_auth_error() -> None:
     adapter = AndroidADBAdapter(_android_device(), transport=FakeADBTransport(unauthorized=True))
     with pytest.raises(AuthenticationError):
         await adapter.connect()
+
+
+async def test_android_adb_falls_back_to_mdns_when_tailscale_unreachable() -> None:
+    class FallbackADBTransport:
+        async def run_adb(self, args: list[str], timeout: int = 30) -> CommandResult:
+            if args[:1] == ["connect"]:
+                return CommandResult(1, "failed to connect to 100.75.22.32:35629", "")
+            if args == ["devices", "-l"]:
+                return CommandResult(
+                    0,
+                    "List of devices attached\nadb-123._adb-tls-connect._tcp device model:A059\n",
+                    "",
+                )
+            if "-s" in args and "adb-123._adb-tls-connect._tcp" in args and "get-state" in args:
+                return CommandResult(0, "device\n", "")
+            return CommandResult(1, "", "device '100.75.22.32:35629' not found")
+
+    dev = DeviceRecord(
+        id="android_01",
+        name="Phone",
+        platform=Platform.ANDROID,
+        connection_method=ConnectionMethod.ADB_WIRELESS,
+        host="100.75.22.32",
+        port=35629,
+        serial="100.75.22.32:35629",
+    )
+    adapter = AndroidADBAdapter(dev, transport=FallbackADBTransport())
+    assert await adapter.connect() == DeviceStatus.ONLINE
+    assert adapter._active_serial == "adb-123._adb-tls-connect._tcp"

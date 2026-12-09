@@ -80,31 +80,75 @@ class AndroidADBAdapter(DeviceAdapter):
     def __init__(self, device: DeviceRecord, transport: ADBTransport | None = None) -> None:
         super().__init__(device)
         self._transport: ADBTransport = transport or SubprocessADBTransport()
+        self._active_serial: str | None = None
 
     def _target_args(self) -> list[str]:
-        target = self.device.serial or self.device.host
+        target = self._active_serial or self.device.serial or self.device.host
         return ["-s", target] if target else []
 
     async def _adb(self, *args: str, timeout: int = 30) -> CommandResult:
         return await self._transport.run_adb([*self._target_args(), *args], timeout=timeout)
 
+    async def _find_fallback_serial(self) -> str | None:
+        res = await self._transport.run_adb(["devices", "-l"], timeout=5)
+        model_hint = (self.device.system_info.hostname if self.device.system_info else None) or ""
+        candidates: list[str] = []
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                serial = parts[0]
+                if model_hint and f"model:{model_hint}" in line:
+                    return serial
+                candidates.append(serial)
+        return candidates[0] if len(candidates) == 1 else None
+
     async def connect(self) -> DeviceStatus:
+        self._active_serial = None
+        # 1. Fast check if configured serial is already connected
+        try:
+            fast_res = await self._adb("get-state", timeout=2)
+            fast_combined = (fast_res.stdout + " " + fast_res.stderr).lower()
+            if "unauthorized" in fast_combined:
+                raise AuthenticationError(
+                    "Android device is unauthorized. Accept the USB debugging RSA prompt on the device."
+                )
+            if fast_res.exit_code == 0 and "device" in fast_res.stdout.lower():
+                self._connected = True
+                return DeviceStatus.ONLINE
+        except AuthenticationError:
+            raise
+        except Exception:
+            pass
+
+        # 2. Try wireless adb connect with a short timeout
         if self.device.connection_method == ConnectionMethod.ADB_WIRELESS and self.device.host:
             target = f"{self.device.host}:{self.device.port or 5555}"
-            conn_res = await self._transport.run_adb(["connect", target], timeout=15)
-            if conn_res.exit_code != 0 or "failed" in conn_res.stdout.lower():
-                raise DeviceOfflineError(f"ADB wireless connect failed: {conn_res.stdout or conn_res.stderr}")
+            try:
+                conn_res = await self._transport.run_adb(["connect", target], timeout=4)
+                if conn_res.exit_code == 0 and "connected" in conn_res.stdout.lower():
+                    state_res = await self._adb("get-state", timeout=3)
+                    if state_res.exit_code == 0 and "device" in state_res.stdout.lower():
+                        self._connected = True
+                        return DeviceStatus.ONLINE
+            except Exception:
+                pass
 
-        state_res = await self._adb("get-state", timeout=10)
+        # 3. Fallback to an already-attached mDNS/USB transport for the same device
+        fallback = await self._find_fallback_serial()
+        if fallback:
+            self._active_serial = fallback
+            state_res = await self._adb("get-state", timeout=3)
+            if state_res.exit_code == 0 and "device" in state_res.stdout.lower():
+                self._connected = True
+                return DeviceStatus.ONLINE
+
+        state_res = await self._adb("get-state", timeout=3)
         combined = (state_res.stdout + " " + state_res.stderr).lower()
         if "unauthorized" in combined:
             raise AuthenticationError(
                 "Android device is unauthorized. Accept the USB debugging RSA prompt on the device."
             )
-        if state_res.exit_code != 0 or "device" not in state_res.stdout.lower():
-            raise DeviceOfflineError(f"Android device '{self.device.id}' is not connected: {combined.strip()}")
-        self._connected = True
-        return DeviceStatus.ONLINE
+        raise DeviceOfflineError(f"Android device '{self.device.id}' is not connected: {combined.strip()}")
 
     async def disconnect(self) -> None:
         self._connected = False
