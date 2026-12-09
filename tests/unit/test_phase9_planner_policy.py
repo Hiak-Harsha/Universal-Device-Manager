@@ -17,7 +17,7 @@ from uada.core.exceptions import ApprovalRequiredError, PolicyViolationError
 from uada.core.models import DeviceRecord, PlannedAction
 from uada.db.repository import AuditRepository, DeviceRepository
 from uada.db.session import Database
-from uada.planner.llm import AIOrchestrator
+from uada.planner.llm import AIOrchestrator, DeterministicRulePlanner, OpenAICompatiblePlanner, create_planner
 from uada.policy.engine import PolicyEngine
 
 
@@ -132,3 +132,13 @@ async def test_autonomous_mode_auto_approves_install_but_gates_driver_repair(db:
                 ),
                 approved=False,
             )
+
+
+def test_create_planner_selects_ollama_or_deterministic() -> None:
+    from uada.core.config import UADASettings
+
+    s_det = UADASettings(llm_provider="deterministic")
+    assert isinstance(create_planner(s_det), DeterministicRulePlanner)
+
+    s_ollama = UADASettings(llm_provider="ollama", llm_model="llama3.2:latest")
+    assert isinstance(create_planner(s_ollama), OpenAICompatiblePlanner)

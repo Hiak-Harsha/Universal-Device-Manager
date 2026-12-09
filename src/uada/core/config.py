@@ -67,6 +67,12 @@ def get_settings() -> UADASettings:
             data = json.loads(settings.policy_config_path.read_text(encoding="utf-8"))
             if "operating_mode" in data:
                 settings.operating_mode = OperatingMode(data["operating_mode"])
+            if "llm_provider" in data:
+                settings.llm_provider = str(data["llm_provider"])
+            if "llm_model" in data:
+                settings.llm_model = str(data["llm_model"])
+            if "llm_base_url" in data:
+                settings.llm_base_url = data["llm_base_url"]
         except Exception:
             pass
     return settings

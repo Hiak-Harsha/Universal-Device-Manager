@@ -25,7 +25,7 @@ from uada.db.repository import (
     SnapshotRepository,
 )
 from uada.db.session import Database
-from uada.planner.llm import AIOrchestrator
+from uada.planner.llm import AIOrchestrator, create_planner
 from uada.policy.engine import PolicyEngine
 from uada.services.config_sync import ConfigSyncService
 from uada.services.diagnostics import DiagnosticsService
@@ -734,6 +734,7 @@ def cmd_ask(
                     AuditRepository(sess),
                     AdapterFactory(),
                     PolicyEngine(mode=settings.operating_mode),
+                    planner=create_planner(settings),
                 )
                 plan = await orch.plan_request(request)
                 results = []

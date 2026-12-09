@@ -131,6 +131,7 @@ class OpenAICompatiblePlanner:
 
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self._model = model
+        self._fallback = DeterministicRulePlanner()
 
     async def plan(self, user_request: str, devices: list[DeviceRecord]) -> ActionPlan:
         device_summary = [
@@ -138,24 +139,55 @@ class OpenAICompatiblePlanner:
             for d in devices
         ]
         sys_prompt = (
-            "You are the UADA AI Planner. Convert the user request into a JSON ActionPlan. "
+            "You are the UADA AI Planner. Convert the user request into a JSON ActionPlan with keys: "
+            "intent (string), explanation (string), actions (list of objects with action, target, "
+            "operation_type, parameters, risk_level, approval_required, reversible, rationale). "
             "ONLY use allowlisted actions: install_software, uninstall_software, update_software, "
-            "run_diagnostics, repair_driver, system_file_repair, restart_service, write_file. "
-            "NEVER output shell commands."
+            "run_diagnostics, repair_driver, system_file_repair, restart_service, write_file, "
+            "capture_screenshot, suspend_package, unsuspend_package. NEVER output shell commands."
         )
-        resp = await self._client.chat.completions.create(
-            model=self._model,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {
-                    "role": "user",
-                    "content": json.dumps({"request": user_request, "devices": device_summary}),
-                },
-            ],
+        try:
+            resp = await self._client.chat.completions.create(
+                model=self._model,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {
+                        "role": "user",
+                        "content": json.dumps({"request": user_request, "devices": device_summary}),
+                    },
+                ],
+                timeout=15.0,
+            )
+            raw = resp.choices[0].message.content or "{}"
+            plan = ActionPlan.model_validate_json(raw)
+            if not plan.actions:
+                return await self._fallback.plan(user_request, devices)
+            return plan
+        except Exception:
+            return await self._fallback.plan(user_request, devices)
+
+
+def create_planner(settings: "UADASettings") -> LLMPlannerBackend:
+    """Build the configured LLM planner (Ollama, OpenAI, or deterministic offline)."""
+    provider = settings.llm_provider.lower()
+    if provider == "ollama":
+        return OpenAICompatiblePlanner(
+            model=settings.llm_model or "llama3.2:latest",
+            api_key="ollama",
+            base_url=settings.llm_base_url or "http://127.0.0.1:11434/v1",
         )
-        raw = resp.choices[0].message.content or "{}"
-        return ActionPlan.model_validate_json(raw)
+    if provider == "openai":
+        from uada.core.secrets import SecretStore
+
+        api_key = SecretStore().get_secret(settings.llm_api_key_secret_name) or ""
+        if api_key:
+            return OpenAICompatiblePlanner(
+                model=settings.llm_model,
+                api_key=api_key,
+                base_url=settings.llm_base_url,
+            )
+    return DeterministicRulePlanner()
 
 
 class AIOrchestrator:

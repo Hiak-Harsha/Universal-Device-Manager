@@ -32,7 +32,7 @@ from uada.db.repository import (
     SnapshotRepository,
 )
 from uada.db.session import Database
-from uada.planner.llm import AIOrchestrator
+from uada.planner.llm import AIOrchestrator, create_planner
 from uada.policy.engine import PolicyEngine
 from uada.services.diagnostics import DiagnosticsService
 from uada.services.driver_repair import DriverRepairService
@@ -316,7 +316,13 @@ def create_app(db_url: str | None = None) -> FastAPI:
 
     @app.post("/api/ask")
     async def ask_planner(body: AskRequest, sess=Depends(get_db)) -> dict[str, Any]:
-        orch = AIOrchestrator(DeviceRepository(sess), AuditRepository(sess), factory, policy)
+        orch = AIOrchestrator(
+            DeviceRepository(sess),
+            AuditRepository(sess),
+            factory,
+            policy,
+            planner=create_planner(get_settings()),
+        )
         plan = await orch.plan_request(body.request)
         results = []
         for action in plan.actions:
