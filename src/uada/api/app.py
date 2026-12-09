@@ -1,7 +1,8 @@
-"""FastAPI backend for UADA dashboard and future Android companion agent."""
+"""FastAPI backend for UADA dashboard and Android companion agent."""
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -12,7 +13,7 @@ from pydantic import BaseModel
 from uada import __version__
 from uada.adapters.factory import AdapterFactory
 from uada.core.config import get_settings
-from uada.core.enums import ConnectionMethod, DeviceStatus, Platform
+from uada.core.enums import ConnectionMethod, DeviceStatus, OperatingMode, Platform
 from uada.core.exceptions import (
     ApprovalRequiredError,
     DeviceNotFoundError,
@@ -21,17 +22,44 @@ from uada.core.exceptions import (
     UADAError,
 )
 from uada.core.models import EnrollmentRequest
-from uada.db.repository import AuditRepository, DeviceRepository
+from uada.db.repository import (
+    AuditRepository,
+    DeviceRepository,
+    RepairHistoryRepository,
+    SnapshotRepository,
+)
 from uada.db.session import Database
 from uada.planner.llm import AIOrchestrator
 from uada.policy.engine import PolicyEngine
 from uada.services.diagnostics import DiagnosticsService
+from uada.services.driver_repair import DriverRepairService
 from uada.services.enrollment import EnrollmentService
+from uada.services.screen_time import ScreenTimeService
+from uada.services.software import SoftwareService
 
 
 class AskRequest(BaseModel):
     request: str
     approved: bool = False
+
+
+class ModeRequest(BaseModel):
+    mode: OperatingMode
+
+
+class SoftwareInstallRequest(BaseModel):
+    package: str
+    approved: bool = False
+
+
+class FocusRequest(BaseModel):
+    package: str = "com.instagram.android"
+    limit_minutes: int = 30
+
+
+class RepairDiagnoseRequest(BaseModel):
+    problem: str
+    category: str = "touchpad"
 
 
 class CompanionHeartbeat(BaseModel):
@@ -57,7 +85,12 @@ def create_app(db_url: str | None = None) -> FastAPI:
     app = FastAPI(title="UADA Control Plane API", version=__version__, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+        ],
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -75,19 +108,58 @@ def create_app(db_url: str | None = None) -> FastAPI:
             "emergency_shutdown": policy.emergency_shutdown,
         }
 
+    @app.post("/api/security/mode")
+    async def set_security_mode(body: ModeRequest) -> dict[str, Any]:
+        policy.mode = body.mode
+        cfg = get_settings()
+        cfg.policy_config_path.write_text(
+            json.dumps({"operating_mode": body.mode.value}, indent=2),
+            encoding="utf-8",
+        )
+        return {"operating_mode": policy.mode.value}
+
     @app.get("/api/devices")
     async def list_devices(sess=Depends(get_db)) -> list[dict[str, Any]]:
         devs = await DeviceRepository(sess).list_all()
         return [d.model_dump(mode="json") for d in devs]
 
+    @app.get("/api/devices/guides/{platform}")
+    async def get_setup_guide(platform: Platform) -> dict[str, Any]:
+        return {"platform": platform.value, "steps": EnrollmentService.get_setup_instructions(platform)}
+
     @app.post("/api/devices/enroll")
-    async def enroll_device(req: EnrollmentRequest, approve: bool = False, sess=Depends(get_db)) -> dict[str, Any]:
+    async def enroll_device(
+        req: EnrollmentRequest,
+        approve: bool = False,
+        test_connection: bool = True,
+        sess=Depends(get_db),
+    ) -> dict[str, Any]:
         svc = EnrollmentService(DeviceRepository(sess), factory)
         try:
-            dev = await svc.enroll(req, approve=approve, test_connection=(req.platform == Platform.MOCK))
+            dev = await svc.enroll(req, approve=approve, test_connection=test_connection)
             return dev.model_dump(mode="json")
         except UADAError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/devices/{device_id}/connect")
+    async def connect_device(device_id: str, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = EnrollmentService(DeviceRepository(sess), factory)
+        try:
+            dev = await svc.connect_device(device_id)
+            return dev.model_dump(mode="json")
+        except DeviceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/devices/{device_id}/disconnect")
+    async def disconnect_device(device_id: str, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = EnrollmentService(DeviceRepository(sess), factory)
+        try:
+            dev = await svc.disconnect_device(device_id)
+            return dev.model_dump(mode="json")
+        except DeviceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     @app.post("/api/devices/{device_id}/revoke")
     async def revoke_device(device_id: str, sess=Depends(get_db)) -> dict[str, Any]:
@@ -108,6 +180,79 @@ def create_app(db_url: str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
         except DeviceRevokedError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/devices/{device_id}/inventory")
+    async def get_inventory(device_id: str, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = DiagnosticsService(DeviceRepository(sess), factory)
+        try:
+            hw, drivers = await svc.get_hardware_and_drivers(device_id)
+            return {
+                "hardware": [h.model_dump(mode="json") for h in hw],
+                "drivers": [d.model_dump(mode="json") for d in drivers],
+            }
+        except DeviceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/devices/{device_id}/software")
+    async def list_software(device_id: str, sess=Depends(get_db)) -> list[dict[str, Any]]:
+        svc = SoftwareService(DeviceRepository(sess), AuditRepository(sess), factory)
+        try:
+            pkgs = await svc.list_installed(device_id)
+            return [p.model_dump(mode="json") for p in pkgs]
+        except DeviceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/devices/{device_id}/software/install")
+    async def install_software(device_id: str, body: SoftwareInstallRequest, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = SoftwareService(DeviceRepository(sess), AuditRepository(sess), factory)
+        try:
+            plan = await svc.plan_install(device_id, body.package)
+            auto_ok = body.approved or policy.mode == OperatingMode.AUTONOMOUS
+            res = await svc.apply_install(plan, approved=auto_ok, user_request=f"UI install {body.package}")
+            return res.model_dump(mode="json")
+        except DeviceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/devices/{device_id}/focus/enforce")
+    async def enforce_focus(device_id: str, body: FocusRequest, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = ScreenTimeService(DeviceRepository(sess), AuditRepository(sess), factory)
+        try:
+            st = await svc.enforce_limit(device_id, package_id=body.package, limit_minutes=body.limit_minutes)
+            return st.model_dump(mode="json")
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/devices/{device_id}/focus/unlock")
+    async def unlock_focus(device_id: str, body: FocusRequest, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = ScreenTimeService(DeviceRepository(sess), AuditRepository(sess), factory)
+        try:
+            st = await svc.unlock_package(device_id, package_id=body.package)
+            return {"package": body.package, "status": st.value}
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/devices/{device_id}/repair/diagnose")
+    async def diagnose_repair(device_id: str, body: RepairDiagnoseRequest, sess=Depends(get_db)) -> dict[str, Any]:
+        svc = DriverRepairService(
+            DeviceRepository(sess),
+            AuditRepository(sess),
+            SnapshotRepository(sess),
+            RepairHistoryRepository(sess),
+            factory,
+        )
+        try:
+            rep = await svc.diagnose(device_id, body.problem, category=body.category)
+            return rep.model_dump(mode="json")
+        except UADAError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/audit")
     async def list_audit(limit: int = 50, sess=Depends(get_db)) -> list[dict[str, Any]]:

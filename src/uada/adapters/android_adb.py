@@ -107,8 +107,6 @@ class AndroidADBAdapter(DeviceAdapter):
         return DeviceStatus.ONLINE
 
     async def disconnect(self) -> None:
-        if self.device.connection_method == ConnectionMethod.ADB_WIRELESS and self.device.host:
-            await self._transport.run_adb(["disconnect", f"{self.device.host}:{self.device.port or 5555}"])
         self._connected = False
 
     async def get_status(self) -> DeviceStatus:
