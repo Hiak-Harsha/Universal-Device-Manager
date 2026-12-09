@@ -6,7 +6,7 @@ import json
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -36,6 +36,7 @@ from uada.services.driver_repair import DriverRepairService
 from uada.services.enrollment import EnrollmentService
 from uada.services.screen_time import ScreenTimeService
 from uada.services.software import SoftwareService
+from uada.services.watchdog import WatchdogReport, WatchdogService
 
 
 class AskRequest(BaseModel):
@@ -73,6 +74,23 @@ def create_app(db_url: str | None = None) -> FastAPI:
     database = Database(db_url or settings.database_url)
     factory = AdapterFactory()
     policy = PolicyEngine(mode=settings.operating_mode)
+    ws_clients: set[WebSocket] = set()
+
+    async def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
+        dead: list[WebSocket] = []
+        msg = json.dumps({"type": event_type, "payload": payload}, default=str)
+        for ws in list(ws_clients):
+            try:
+                await ws.send_text(msg)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            ws_clients.discard(ws)
+
+    async def on_watchdog_report(report: WatchdogReport) -> None:
+        await broadcast_event("watchdog_report", report.model_dump(mode="json"))
+
+    watchdog = WatchdogService(database, factory, on_report=on_watchdog_report)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -80,6 +98,7 @@ def create_app(db_url: str | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await watchdog.stop()
             await database.close()
 
     app = FastAPI(title="UADA Control Plane API", version=__version__, lifespan=lifespan)
@@ -260,6 +279,36 @@ def create_app(db_url: str | None = None) -> FastAPI:
     async def list_audit(limit: int = 50, sess=Depends(get_db)) -> list[dict[str, Any]]:
         logs = await AuditRepository(sess).list_recent(limit=limit)
         return [r.model_dump(mode="json") for r in logs]
+
+    @app.get("/api/watchdog/status")
+    async def watchdog_status() -> dict[str, Any]:
+        return {
+            "running": watchdog.running,
+            "last_report": watchdog.last_report.model_dump(mode="json") if watchdog.last_report else None,
+        }
+
+    @app.post("/api/watchdog/run")
+    async def watchdog_run_once() -> dict[str, Any]:
+        report = await watchdog.run_once()
+        return report.model_dump(mode="json")
+
+    @app.post("/api/watchdog/toggle")
+    async def watchdog_toggle(enable: bool = True, interval_seconds: int = 300) -> dict[str, Any]:
+        if enable:
+            watchdog.start(interval_seconds=max(30, interval_seconds))
+        else:
+            await watchdog.stop()
+        return {"running": watchdog.running}
+
+    @app.websocket("/ws/events")
+    async def ws_events(websocket: WebSocket) -> None:
+        await websocket.accept()
+        ws_clients.add(websocket)
+        try:
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            ws_clients.discard(websocket)
 
     @app.post("/api/ask")
     async def ask_planner(body: AskRequest, sess=Depends(get_db)) -> dict[str, Any]:

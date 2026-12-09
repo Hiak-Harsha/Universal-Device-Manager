@@ -55,6 +55,8 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<"diagnostic" | "assisted" | "autonomous">("autonomous");
+  const [watchdogRunning, setWatchdogRunning] = useState(false);
+  const [watchdogReport, setWatchdogReport] = useState<any>(null);
   const [tab, setTab] = useState<TabKey>("overview");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -113,14 +115,17 @@ export default function App() {
 
   async function refreshAll() {
     try {
-      const [h, devs, logs] = await Promise.all([
+      const [h, devs, logs, wd] = await Promise.all([
         api<{ operating_mode: "diagnostic" | "assisted" | "autonomous" }>("/api/health"),
         api<Device[]>("/api/devices"),
         api<AuditEntry[]>("/api/audit?limit=25"),
+        api<{ running: boolean; last_report: any }>("/api/watchdog/status"),
       ]);
       setMode(h.operating_mode);
       setDevices(devs);
       setAudit(logs);
+      setWatchdogRunning(wd.running);
+      setWatchdogReport(wd.last_report);
       if (!selectedId && devs.length > 0) {
         setSelectedId(devs[0].id);
       }
@@ -131,6 +136,17 @@ export default function App() {
 
   useEffect(() => {
     refreshAll();
+    const ws = new WebSocket("ws://127.0.0.1:8000/ws/events");
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "watchdog_report") {
+          setWatchdogReport(msg.payload);
+          refreshAll();
+        }
+      } catch {}
+    };
+    return () => ws.close();
   }, []);
 
   useEffect(() => {
@@ -341,6 +357,18 @@ export default function App() {
             <span className="brand-sub">Universal Device Manager</span>
           </div>
           <div className="topbar-actions">
+            <button
+              className="btn"
+              onClick={async () => {
+                const res = await api<{ running: boolean }>(`/api/watchdog/toggle?enable=${!watchdogRunning}`, { method: "POST" });
+                setWatchdogRunning(res.running);
+                notify(res.running ? "Watchdog started" : "Watchdog stopped");
+              }}
+              disabled={busy}
+            >
+              <span className={`dot ${watchdogRunning ? "online" : ""}`} style={{ display: "inline-block", marginRight: 6 }} />
+              Watchdog {watchdogRunning ? "On" : "Off"}
+            </button>
             <div className="segmented" role="group" aria-label="Operating Mode">
               {(["diagnostic", "assisted", "autonomous"] as const).map((m) => (
                 <button
@@ -577,6 +605,13 @@ export default function App() {
                     </button>
                   </div>
                   {askOutput && <pre className="code-box">{JSON.stringify(askOutput, null, 2)}</pre>}
+
+                  {watchdogReport && (
+                    <div className="panel" style={{ marginTop: 18 }}>
+                      <h3>Latest Watchdog Sweep ({watchdogReport.devices_checked} devices)</h3>
+                      <pre className="code-box">{JSON.stringify(watchdogReport, null, 2)}</pre>
+                    </div>
+                  )}
 
                   <h3 style={{ marginTop: 24, marginBottom: 10, fontSize: 15 }}>Recent Audit Log</h3>
                   <table className="table">

@@ -125,16 +125,18 @@ class DriverRepairService:
         matched_hw = [
             h
             for h in hw
-            if keyword in h.name.lower() or keyword in h.device_class.lower() or h.status != "OK"
+            if keyword in h.name.lower()
+            or keyword in h.device_class.lower()
+            or (h.status == "Error")
         ]
-        matched_drv = [d for d in drivers if keyword in d.device_name.lower() or d.status != "OK"]
+        matched_drv = [d for d in drivers if keyword in d.device_name.lower() or d.status == "Error"]
 
         hypotheses: list[RootCauseHypothesis] = []
         candidates: list[RepairCandidate] = []
         physical = False
         physical_notice = None
 
-        error_hw = [h for h in matched_hw if h.status != "OK" or h.error_code]
+        error_hw = [h for h in matched_hw if h.status == "Error"]
         if error_hw:
             hypotheses.append(
                 RootCauseHypothesis(
