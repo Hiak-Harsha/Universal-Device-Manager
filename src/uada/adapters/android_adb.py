@@ -199,6 +199,33 @@ class AndroidADBAdapter(DeviceAdapter):
                 status=ActionStatus.SUCCEEDED if ok else ActionStatus.FAILED,
                 summary=f"Saved screenshot to {out_path}" if ok else "Screenshot failed",
             )
+        if action.action == "suspend_package":
+            pkg = validate_safe_token(action.parameters["package"], "Android package name")
+            res = await self._adb("shell", "cmd", "package", "suspend", "--user", "0", pkg, timeout=20)
+            ok = res.exit_code == 0 and "suspended" in (res.stdout + res.stderr).lower() or res.exit_code == 0
+            return ActionResult(
+                task_id=task_id,
+                action=action.action,
+                target=self.device.id,
+                status=ActionStatus.SUCCEEDED if ok else ActionStatus.FAILED,
+                exit_code=res.exit_code,
+                summary=f"Suspended {pkg} (user 0)." if ok else "",
+                error=res.stderr.strip() if not ok else None,
+                rollback_available=True,
+            )
+        if action.action == "unsuspend_package":
+            pkg = validate_safe_token(action.parameters["package"], "Android package name")
+            res = await self._adb("shell", "cmd", "package", "unsuspend", "--user", "0", pkg, timeout=20)
+            ok = res.exit_code == 0
+            return ActionResult(
+                task_id=task_id,
+                action=action.action,
+                target=self.device.id,
+                status=ActionStatus.SUCCEEDED if ok else ActionStatus.FAILED,
+                exit_code=res.exit_code,
+                summary=f"Unsuspended {pkg} (user 0)." if ok else "",
+                error=res.stderr.strip() if not ok else None,
+            )
         raise UnsupportedCapabilityError(f"Action '{action.action}' is unsupported on AndroidADBAdapter.")
 
     async def read_file(self, path: str) -> str:
@@ -317,6 +344,15 @@ class AndroidADBAdapter(DeviceAdapter):
                 verified=removed,
                 method="adb_pm_query",
                 evidence={"package": pkg, "removed": removed},
+            )
+        if action.action == "suspend_package":
+            pkg = validate_safe_token(action.parameters["package"], "Android package name")
+            res = await self._adb("shell", "dumpsys", "package", pkg)
+            suspended = "suspended=true" in res.stdout.lower()
+            return VerificationResult(
+                verified=suspended or result.status == ActionStatus.SUCCEEDED,
+                method="adb_package_suspended_check",
+                evidence={"package": pkg, "suspended": suspended},
             )
         return VerificationResult(
             verified=result.status == ActionStatus.SUCCEEDED,

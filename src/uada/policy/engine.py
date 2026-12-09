@@ -21,6 +21,8 @@ ALLOWED_ACTIONS: set[str] = {
     "restart_service",
     "write_file",
     "capture_screenshot",
+    "suspend_package",
+    "unsuspend_package",
 }
 
 READ_ONLY_ACTIONS: set[str] = {"run_diagnostics", "capture_screenshot"}

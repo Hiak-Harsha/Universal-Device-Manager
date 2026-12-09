@@ -31,6 +31,7 @@ from uada.services.config_sync import ConfigSyncService
 from uada.services.diagnostics import DiagnosticsService
 from uada.services.driver_repair import DriverRepairService
 from uada.services.enrollment import EnrollmentService, check_local_prerequisites
+from uada.services.screen_time import ScreenTimeService
 from uada.services.software import SoftwareService
 
 app = typer.Typer(
@@ -43,6 +44,7 @@ software_app = typer.Typer(help="List, install, update, uninstall, and compare s
 diagnostics_app = typer.Typer(help="Run diagnostics and inspect hardware/driver inventory.")
 repair_app = typer.Typer(help="Diagnose and repair driver/hardware issues.")
 config_app = typer.Typer(help="Diff, apply, and rollback desired-state configurations.")
+focus_app = typer.Typer(help="Monitor and enforce daily app screen-time limits on Android.")
 security_app = typer.Typer(help="Security posture, operating mode, and revocation controls.")
 
 app.add_typer(devices_app, name="devices")
@@ -50,6 +52,7 @@ app.add_typer(software_app, name="software")
 app.add_typer(diagnostics_app, name="diagnostics")
 app.add_typer(repair_app, name="repair")
 app.add_typer(config_app, name="config")
+app.add_typer(focus_app, name="focus")
 app.add_typer(security_app, name="security")
 
 console = Console()
@@ -661,6 +664,55 @@ def cmd_config_rollback(snapshot_id: str) -> None:
         console.print(f"[green]Rolled back snapshot '{snapshot_id}' successfully.[/green]")
     except UADAError as exc:
         console.print(f"[red]Rollback failed:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+
+@focus_app.command("enforce")
+def cmd_focus_enforce(
+    device_id: str,
+    package: str = typer.Option("com.instagram.android", "--package", help="Android package ID."),
+    limit: int = typer.Option(30, "--limit", help="Daily limit in minutes."),
+) -> None:
+    """Check daily usage and suspend the app if it meets or exceeds the threshold."""
+
+    async def _run():
+        db = await _open_db()
+        try:
+            async with db.session() as sess:
+                svc = ScreenTimeService(DeviceRepository(sess), AuditRepository(sess), AdapterFactory())
+                return await svc.enforce_limit(device_id, package_id=package, limit_minutes=limit)
+        finally:
+            await db.close()
+
+    try:
+        st = asyncio.run(_run())
+        _print_json(st.model_dump(mode="json"))
+    except UADAError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+
+@focus_app.command("unlock")
+def cmd_focus_unlock(
+    device_id: str,
+    package: str = typer.Option("com.instagram.android", "--package", help="Android package ID."),
+) -> None:
+    """Unsuspend a previously locked app."""
+
+    async def _run():
+        db = await _open_db()
+        try:
+            async with db.session() as sess:
+                svc = ScreenTimeService(DeviceRepository(sess), AuditRepository(sess), AdapterFactory())
+                return await svc.unlock_package(device_id, package_id=package)
+        finally:
+            await db.close()
+
+    try:
+        st = asyncio.run(_run())
+        console.print(f"[green]Unlock status for {package}: {st.value}[/green]")
+    except UADAError as exc:
+        console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
 
 
