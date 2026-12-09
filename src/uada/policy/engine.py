@@ -119,11 +119,11 @@ class PolicyEngine:
         )
 
         if self.mode == OperatingMode.AUTONOMOUS:
-            # Autonomous mode only auto-approves low-risk, reversible, non-admin, non-sensitive actions
+            # Autonomous mode auto-approves pre-authorized maintenance (install/update/diagnostics)
+            # on approved devices, while still requiring explicit approval for destructive or
+            # driver/system-file changes and blocking all forbidden actions.
             if (
-                action.risk_level == RiskLevel.LOW
-                and action.reversible
-                and not action.requires_admin
+                action.risk_level in {RiskLevel.LOW, RiskLevel.MEDIUM}
                 and action.action not in ALWAYS_APPROVAL_REQUIRED_ACTIONS
             ):
                 needs_approval = False

@@ -8,7 +8,8 @@ import pytest
 from uada.api.app import create_app
 
 
-async def test_api_devices_diagnostics_ask_and_audit(tmp_path) -> None:
+async def test_api_devices_diagnostics_ask_and_audit(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UADA_DATA_DIR", str(tmp_path))
     app = create_app(db_url=f"sqlite+aiosqlite:///{tmp_path / 'api.db'}")
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

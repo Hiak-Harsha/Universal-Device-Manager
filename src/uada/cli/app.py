@@ -15,7 +15,7 @@ from rich.table import Table
 from uada import __version__
 from uada.adapters.factory import AdapterFactory
 from uada.core.config import get_settings
-from uada.core.enums import ConnectionMethod, Platform
+from uada.core.enums import ConnectionMethod, OperatingMode, Platform
 from uada.core.exceptions import UADAError
 from uada.core.models import EnrollmentRequest
 from uada.db.repository import (
@@ -381,6 +381,17 @@ def cmd_security_status(
         console.print(Panel.fit(json.dumps(data, indent=2), title="Security Status"))
 
 
+@security_app.command("mode")
+def cmd_security_mode(mode: OperatingMode) -> None:
+    """Set and persist UADA operating mode (diagnostic, assisted, autonomous)."""
+    settings = get_settings()
+    settings.policy_config_path.write_text(
+        json.dumps({"operating_mode": mode.value}, indent=2),
+        encoding="utf-8",
+    )
+    console.print(f"[green]Operating mode set to '{mode.value}'[/green]")
+
+
 @software_app.command("list")
 def cmd_software_list(
     device_id: str,
@@ -450,7 +461,12 @@ def cmd_software_install(
                 title="Installation Plan",
             )
         )
-    approved = yes or (not json_output and typer.confirm("Approve and execute installation?", default=False))
+    settings = get_settings()
+    approved = (
+        yes
+        or settings.operating_mode == OperatingMode.AUTONOMOUS
+        or (not json_output and typer.confirm("Approve and execute installation?", default=False))
+    )
 
     async def _apply():
         db = await _open_db()

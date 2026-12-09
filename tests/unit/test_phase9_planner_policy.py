@@ -96,3 +96,39 @@ async def test_policy_blocks_malicious_llm_actions_and_diagnostic_mode(db: Datab
                 PlannedAction(action="run_diagnostics", target="d1", operation_type=OperationType.DIAGNOSIS),
                 approved=True,
             )
+
+
+async def test_autonomous_mode_auto_approves_install_but_gates_driver_repair(db: Database) -> None:
+    factory = AdapterFactory()
+    async with db.session() as sess:
+        drepo = DeviceRepository(sess)
+        arepo = AuditRepository(sess)
+        await drepo.upsert(
+            DeviceRecord(id="auto_1", name="Auto 1", platform=Platform.MOCK, connection_method=ConnectionMethod.MOCK, approved=True)
+        )
+        orch = AIOrchestrator(drepo, arepo, factory, PolicyEngine(mode=OperatingMode.AUTONOMOUS))
+
+        # install_software auto-approves in autonomous mode
+        res = await orch.execute_action(
+            PlannedAction(
+                action="install_software",
+                target="auto_1",
+                operation_type=OperationType.INSTALLATION,
+                parameters={"package": "git"},
+                risk_level=RiskLevel.MEDIUM,
+            ),
+            approved=False,
+        )
+        assert res.status == ActionStatus.SUCCEEDED
+
+        # repair_driver still requires explicit approval
+        with pytest.raises(ApprovalRequiredError):
+            await orch.execute_action(
+                PlannedAction(
+                    action="repair_driver",
+                    target="auto_1",
+                    operation_type=OperationType.REPAIR,
+                    risk_level=RiskLevel.MEDIUM,
+                ),
+                approved=False,
+            )

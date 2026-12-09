@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UADA Companion</string>
+    <string name="wallpaper_name">UADA Aurora Live</string>
+    <string name="wallpaper_desc">Animated live wallpaper provided by UADA Companion</string>
+</resources>

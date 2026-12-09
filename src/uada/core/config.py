@@ -41,6 +41,10 @@ class UADASettings(BaseSettings):
         return self.data_dir / "uada.db"
 
     @property
+    def policy_config_path(self) -> Path:
+        return self.data_dir / "policy.json"
+
+    @property
     def snapshots_dir(self) -> Path:
         return self.data_dir / "snapshots"
 
@@ -54,6 +58,15 @@ class UADASettings(BaseSettings):
 
 
 def get_settings() -> UADASettings:
+    import json
+
     settings = UADASettings()
     settings.ensure_dirs()
+    if settings.policy_config_path.exists():
+        try:
+            data = json.loads(settings.policy_config_path.read_text(encoding="utf-8"))
+            if "operating_mode" in data:
+                settings.operating_mode = OperatingMode(data["operating_mode"])
+        except Exception:
+            pass
     return settings
