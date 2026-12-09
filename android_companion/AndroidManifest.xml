@@ -28,6 +28,7 @@
             android:name=".UadaLiveWallpaperService"
             android:label="@string/wallpaper_name"
             android:permission="android.permission.BIND_WALLPAPER"
+            android:process=":wallpaper"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />
