@@ -60,7 +60,7 @@ async def test_screen_time_enforce_and_unlock(tmp_path) -> None:
         async with db.session() as sess:
             drepo, arepo = DeviceRepository(sess), AuditRepository(sess)
             await drepo.upsert(dev)
-            svc = ScreenTimeService(drepo, arepo, factory)
+            svc = ScreenTimeService(drepo, arepo, factory, state_path=tmp_path / "focus_state.json")
 
             status = await svc.enforce_limit("android_01", "com.instagram.android", limit_minutes=30)
             assert status.exceeded is True
@@ -70,5 +70,18 @@ async def test_screen_time_enforce_and_unlock(tmp_path) -> None:
             unlock_st = await svc.unlock_package("android_01", "com.instagram.android")
             assert unlock_st == ActionStatus.SUCCEEDED
             assert transport.suspended is False
+
+            # After unlocking, re-checking at the same usage should NOT immediately re-lock
+            status_after = await svc.enforce_limit("android_01", "com.instagram.android", limit_minutes=30)
+            assert status_after.exceeded is False
+            assert status_after.enforced is False
+            assert transport.suspended is False
+
+            # Only after using another 30+ minutes beyond unlock baseline does it re-lock
+            transport.used_str = "1h15m00s"
+            status_later = await svc.enforce_limit("android_01", "com.instagram.android", limit_minutes=30)
+            assert status_later.exceeded is True
+            assert status_later.enforced is True
+            assert transport.suspended is True
     finally:
         await db.close()
