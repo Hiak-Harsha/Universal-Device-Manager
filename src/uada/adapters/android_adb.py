@@ -102,6 +102,15 @@ class AndroidADBAdapter(DeviceAdapter):
                 candidates.append(serial)
         return candidates[0] if len(candidates) == 1 else None
 
+    async def _find_mdns_endpoint(self) -> str | None:
+        res = await self._transport.run_adb(["mdns", "services"], timeout=3)
+        for line in res.stdout.splitlines():
+            if "_adb-tls-connect._tcp" in line:
+                parts = line.split()
+                if len(parts) >= 3 and ":" in parts[-1]:
+                    return parts[-1]
+        return None
+
     async def connect(self) -> DeviceStatus:
         self._active_serial = None
         # 1. Fast check if configured serial is already connected
@@ -141,6 +150,20 @@ class AndroidADBAdapter(DeviceAdapter):
             if state_res.exit_code == 0 and "device" in state_res.stdout.lower():
                 self._connected = True
                 return DeviceStatus.ONLINE
+
+        # 4. Discover local Wireless Debugging via `adb mdns services` and auto-connect
+        mdns_target = await self._find_mdns_endpoint()
+        if mdns_target:
+            try:
+                conn_res = await self._transport.run_adb(["connect", mdns_target], timeout=4)
+                if conn_res.exit_code == 0 and "connected" in conn_res.stdout.lower():
+                    self._active_serial = mdns_target
+                    state_res = await self._adb("get-state", timeout=3)
+                    if state_res.exit_code == 0 and "device" in state_res.stdout.lower():
+                        self._connected = True
+                        return DeviceStatus.ONLINE
+            except Exception:
+                pass
 
         state_res = await self._adb("get-state", timeout=3)
         combined = (state_res.stdout + " " + state_res.stderr).lower()

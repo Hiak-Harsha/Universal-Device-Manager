@@ -130,3 +130,30 @@ async def test_android_adb_falls_back_to_mdns_when_tailscale_unreachable() -> No
     adapter = AndroidADBAdapter(dev, transport=FallbackADBTransport())
     assert await adapter.connect() == DeviceStatus.ONLINE
     assert adapter._active_serial == "adb-123._adb-tls-connect._tcp"
+
+
+async def test_android_adb_auto_discovers_mdns_services_endpoint() -> None:
+    class MdnsADBTransport:
+        async def run_adb(self, args: list[str], timeout: int = 30) -> CommandResult:
+            if args == ["devices", "-l"]:
+                return CommandResult(0, "List of devices attached\n", "")
+            if args == ["mdns", "services"]:
+                return CommandResult(0, "adb-xyz\t_adb-tls-connect._tcp\t192.168.31.192:35629\n", "")
+            if args == ["connect", "192.168.31.192:35629"]:
+                return CommandResult(0, "connected to 192.168.31.192:35629\n", "")
+            if args == ["-s", "192.168.31.192:35629", "get-state"]:
+                return CommandResult(0, "device\n", "")
+            return CommandResult(1, "", "not found")
+
+    dev = DeviceRecord(
+        id="android_01",
+        name="Phone",
+        platform=Platform.ANDROID,
+        connection_method=ConnectionMethod.ADB_WIRELESS,
+        host="100.75.22.32",
+        port=35629,
+        serial="100.75.22.32:35629",
+    )
+    adapter = AndroidADBAdapter(dev, transport=MdnsADBTransport())
+    assert await adapter.connect() == DeviceStatus.ONLINE
+    assert adapter._active_serial == "192.168.31.192:35629"
