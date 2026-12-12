@@ -122,3 +122,9 @@ Open `http://localhost:5173` (or the port printed by Vite, e.g., `5174` if `5173
 - **React + TypeScript Build (`frontend/`):** `npm run build` (`tsc && vite build`) passed cleanly (`31 modules transformed`, `dist/` built in `869ms`).
 - **Live Host (`win_local` — Windows 11):** Enrolled locally, verified system info/hardware/drivers, pinpointed `I2C HID Device` (`ACPI\COMP0001\1`, `ProblemCode: 10`), and verified `udm ask` with local Ollama (`llama3.2:latest`).
 - **Live Android (`android_01` — Nothing `A059`, Android 17 via Tailscale `100.75.22.32:35629` & LAN ADB):** Enrolled, verified `diagnostics` (battery health & storage), built/installed signed `android_companion` APK (`:wallpaper` isolated process), verified live `udm focus enforce` (`com.instagram.android` suspended at `45.62m >= 30m`), and verified two-way Tailscale control (`100.122.197.85:8000`).
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
